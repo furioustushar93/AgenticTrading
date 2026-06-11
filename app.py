@@ -734,15 +734,18 @@ HTML_TEMPLATE = '''
         }
         
         function formatTime(isoString) {
-            const date = new Date(isoString);
+            // Server sends UTC time without 'Z', so we need to treat it as UTC
+            const date = new Date(isoString + 'Z');  // Add Z to parse as UTC
             return date.toLocaleTimeString('en-IN', {hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata'});
         }
         
         function timeAgo(isoString) {
-            const date = new Date(isoString);
+            // Server sends UTC time without 'Z', so we need to treat it as UTC
+            const date = new Date(isoString + 'Z');  // Add Z to parse as UTC
             const now = new Date();
             const seconds = Math.floor((now - date) / 1000);
             
+            if (seconds < 0) return 'just now';  // Handle slight clock differences
             if (seconds < 60) return seconds + 's ago';
             if (seconds < 3600) return Math.floor(seconds / 60) + 'm ago';
             return Math.floor(seconds / 3600) + 'h ago';
