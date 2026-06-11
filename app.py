@@ -928,20 +928,22 @@ def api_signals():
     })
 
 
-if __name__ == '__main__':
-    # Start background updater
+# Start background updater when module loads (works with gunicorn)
+def start_background_updater():
     updater_thread = threading.Thread(target=background_updater, daemon=True)
     updater_thread.start()
-    
+    print("Background updater started!")
+
+# Start on module import (for gunicorn)
+start_background_updater()
+
+
+if __name__ == '__main__':
     print("\n" + "=" * 60)
     print("   CRYPTO TRADING SIGNALS - WEB DASHBOARD")
     print("=" * 60)
     print("\n   Starting server...")
-    print("   Open in browser: http://localhost:5000")
-    print("\n   Deployment options:")
-    print("   - Render: Connect your GitHub repo")
-    print("   - Railway: railway up")
-    print("   - Heroku: git push heroku main")
+    print("   Open in browser: http://localhost:8080")
     print("=" * 60 + "\n")
     
     import os
