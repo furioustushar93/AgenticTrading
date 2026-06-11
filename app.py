@@ -301,21 +301,28 @@ class TradingEngine:
             "ETHUSDT": "ethereum"
         }
         
+        # Use simple price endpoint (more reliable, less rate limited)
+        try:
+            url = f"{COINGECKO_API}/simple/price?ids=bitcoin,ethereum&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true&include_high_low_24h=true"
+            resp = requests.get(url, timeout=15)
+            resp.raise_for_status()
+            prices_data = resp.json()
+        except Exception as e:
+            print(f"CoinGecko simple price error: {e}")
+            return
+        
         for symbol in self.symbols:
             coin_id = symbol_map.get(symbol, "bitcoin")
             
             try:
-                # Get current price and 24h data
-                url = f"{COINGECKO_API}/coins/{coin_id}?localization=false&tickers=false&community_data=false&developer_data=false"
-                resp = requests.get(url, timeout=10)
-                data = resp.json()
+                data = prices_data.get(coin_id, {})
                 
-                market_data = data.get('market_data', {})
-                current_price = market_data.get('current_price', {}).get('usd', 0)
-                change_24h = market_data.get('price_change_percentage_24h', 0)
-                high_24h = market_data.get('high_24h', {}).get('usd', 0)
-                low_24h = market_data.get('low_24h', {}).get('usd', 0)
-                volume_24h = market_data.get('total_volume', {}).get('usd', 0)
+                # Simple price endpoint format
+                current_price = data.get('usd', 0)
+                change_24h = data.get('usd_24h_change', 0) or 0
+                high_24h = data.get('usd_24h_high', current_price * 1.02 if current_price else 0)
+                low_24h = data.get('usd_24h_low', current_price * 0.98 if current_price else 0)
+                volume_24h = data.get('usd_24h_vol', 0) or 0
                 
                 trading_state['prices'][symbol] = {
                     'price': current_price,
