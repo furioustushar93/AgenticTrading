@@ -87,8 +87,12 @@ class TradingEngine:
         self.cooldown_seconds = 900
         
     def calculate_ema(self, prices: List[float], period: int) -> float:
+        if not prices:
+            return 0
+        # If we don't have enough data, use available data for approximation
         if len(prices) < period:
-            return prices[-1] if prices else 0
+            # Use simple average for approximation when not enough data
+            return sum(prices) / len(prices)
         multiplier = 2 / (period + 1)
         ema = prices[0]
         for price in prices[1:]:
@@ -97,7 +101,7 @@ class TradingEngine:
     
     def update_indicators(self, symbol: str):
         candles = self.candles[symbol]
-        if len(candles) < 20:
+        if len(candles) < 1:
             return
         
         closes = [c['close'] for c in candles]
