@@ -1,0 +1,44 @@
+# Prometheus configuration for FnO Multi-Agent Trading System
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: []
+
+rule_files: []
+
+scrape_configs:
+  # Prometheus self-monitoring
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # Agent metrics
+  - job_name: 'agents'
+    static_configs:
+      - targets:
+          - 'tick-ingestor:8000'
+          - 'market-analyst:8000'
+          - 'strategy-selector:8000'
+          - 'greeks-engine:8000'
+          - 'news-agent:8000'
+          - 'risk-manager:8000'
+          - 'orchestrator:8000'
+          - 'execution-agent:8000'
+          - 'trade-journal:8000'
+    metrics_path: /metrics
+    scrape_interval: 10s
+
+  # Redis metrics
+  - job_name: 'redis'
+    static_configs:
+      - targets: ['redis:6379']
+
+  # PostgreSQL metrics (if using postgres_exporter)
+  - job_name: 'postgresql'
+    static_configs:
+      - targets: ['postgres:5432']

@@ -1,0 +1,274 @@
+version: '3.8'
+
+services:
+  # ===================
+  # Infrastructure
+  # ===================
+  redis:
+    image: redis:7-alpine
+    container_name: fno-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 2G
+
+  postgres:
+    image: timescale/timescaledb:latest-pg15
+    container_name: fno-postgres
+    environment:
+      POSTGRES_USER: fno_user
+      POSTGRES_PASSWORD: fno_password
+      POSTGRES_DB: fno_trading
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fno_user -d fno_trading"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+
+  # ===================
+  # Data Ingestion
+  # ===================
+  tick-ingestor:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: fno-tick-ingestor
+    command: python -m src.agents.tick_ingestor
+    env_file: .env
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+
+  # ===================
+  # Specialist Agents
+  # ===================
+  market-analyst:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: fno-market-analyst
+    command: python -m src.agents.market_analyst
+    env_file: .env
+    depends_on:
+      - tick-ingestor
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 1G
+
+  strategy-selector:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: fno-strategy-selector
+    command: python -m src.agents.strategy_selector
+    env_file: .env
+    depends_on:
+      - market-analyst
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+
+  greeks-engine:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: fno-greeks-engine
+    command: python -m src.agents.greeks_engine
+    env_file: .env
+    depends_on:
+      - tick-ingestor
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 1G
+
+  news-agent:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: fno-news-agent
+    command: python -m src.agents.news_agent
+    env_file: .env
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+
+  # ===================
+  # Risk Manager (HIGHEST PRIORITY)
+  # ===================
+  risk-manager:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: fno-risk-manager
+    command: python -m src.agents.risk_manager
+    env_file: .env
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 256M
+      restart_policy:
+        condition: any
+        delay: 1s
+        max_attempts: 10
+
+  # ===================
+  # Orchestrator
+  # ===================
+  orchestrator:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: fno-orchestrator
+    command: python -m src.agents.orchestrator
+    env_file: .env
+    depends_on:
+      - market-analyst
+      - strategy-selector
+      - greeks-engine
+      - news-agent
+      - risk-manager
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 1G
+
+  # ===================
+  # Execution Agent
+  # ===================
+  execution-agent:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: fno-execution-agent
+    command: python -m src.agents.execution_agent
+    env_file: .env
+    depends_on:
+      - orchestrator
+      - risk-manager
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+
+  # ===================
+  # Trade Journal
+  # ===================
+  trade-journal:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: fno-trade-journal
+    command: python -m src.agents.trade_journal
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+
+  # ===================
+  # Observability
+  # ===================
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: fno-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    restart: on-failure
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: fno-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning
+    depends_on:
+      - prometheus
+    restart: on-failure
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+
+volumes:
+  redis_data:
+  postgres_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  default:
+    name: fno-network
