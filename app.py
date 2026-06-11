@@ -16,15 +16,18 @@ Then open: http://localhost:5000
 """
 
 from flask import Flask, render_template_string, jsonify
-from binance.client import Client
 from datetime import datetime, timedelta
 from dataclasses import dataclass, asdict
 from typing import Dict, List, Optional
 import threading
 import time
 import json
+import requests
 
 app = Flask(__name__)
+
+# Use CoinGecko API (works globally, no restrictions)
+COINGECKO_API = "https://api.coingecko.com/api/v3"
 
 # Global state
 trading_state = {
@@ -52,7 +55,20 @@ class LiveCandle:
 class TradingEngine:
     def __init__(self, symbols: List[str] = None):
         self.symbols = symbols or ["BTCUSDT", "ETHUSDT"]
-        self.client = Client()
+        self.use_coingecko = True  # Use CoinGecko by default (works globally)
+        
+        # Try Binance first, fall back to CoinGecko
+        try:
+            from binance.client import Client
+            self.client = Client()
+            # Test if Binance works
+            self.client.get_symbol_ticker(symbol="BTCUSDT")
+            self.use_coingecko = False
+            print("Using Binance API")
+        except Exception as e:
+            print(f"Binance unavailable ({e}), using CoinGecko")
+            self.client = None
+            self.use_coingecko = True
         
         self.candles: Dict[str, List[dict]] = {s: [] for s in self.symbols}
         self.ema_5: Dict[str, float] = {}
@@ -278,62 +294,68 @@ class TradingEngine:
                 del self.open_trades[symbol]
                 self.completed_trades.append(trade)
     
-    def fetch_and_update(self):
-        global trading_state
+    def fetch_coingecko_data(self):
+        """Fetch data from CoinGecko API (works globally)"""
+        symbol_map = {
+            "BTCUSDT": "bitcoin",
+            "ETHUSDT": "ethereum"
+        }
         
-        try:
-            for symbol in self.symbols:
-                klines = self.client.get_klines(
-                    symbol=symbol,
-                    interval='15m',
-                    limit=50
-                )
+        for symbol in self.symbols:
+            coin_id = symbol_map.get(symbol, "bitcoin")
+            
+            try:
+                # Get current price and 24h data
+                url = f"{COINGECKO_API}/coins/{coin_id}?localization=false&tickers=false&community_data=false&developer_data=false"
+                resp = requests.get(url, timeout=10)
+                data = resp.json()
                 
-                if not klines:
-                    continue
-                
-                self.candles[symbol] = []
-                for kline in klines[:-1]:
-                    candle = {
-                        'timestamp': datetime.fromtimestamp(kline[0] / 1000).isoformat(),
-                        'open': float(kline[1]),
-                        'high': float(kline[2]),
-                        'low': float(kline[3]),
-                        'close': float(kline[4]),
-                        'volume': float(kline[5])
-                    }
-                    self.candles[symbol].append(candle)
-                    self.update_indicators(symbol)
-                    self.check_open_trades(symbol, candle)
-                    
-                    signal = self.check_signals(symbol, candle)
-                    if signal:
-                        signal['timestamp'] = signal['timestamp'] if isinstance(signal['timestamp'], str) else signal['timestamp'].isoformat()
-                        self.signals.append(signal)
-                        self.open_trades[symbol] = {
-                            'entry_time': signal['timestamp'],
-                            'symbol': symbol,
-                            'action': signal['action'],
-                            'entry_price': signal['entry_price'],
-                            'stop_loss': signal['stop_loss'],
-                            'target': signal['target'],
-                            'strategy': signal['strategy'],
-                            'status': 'OPEN'
-                        }
-                
-                current = klines[-1]
-                current_price = float(current[4])
-                
-                ticker = self.client.get_ticker(symbol=symbol)
-                change_24h = float(ticker['priceChangePercent'])
+                market_data = data.get('market_data', {})
+                current_price = market_data.get('current_price', {}).get('usd', 0)
+                change_24h = market_data.get('price_change_percentage_24h', 0)
+                high_24h = market_data.get('high_24h', {}).get('usd', 0)
+                low_24h = market_data.get('low_24h', {}).get('usd', 0)
+                volume_24h = market_data.get('total_volume', {}).get('usd', 0)
                 
                 trading_state['prices'][symbol] = {
                     'price': current_price,
                     'change_24h': change_24h,
-                    'high_24h': float(ticker['highPrice']),
-                    'low_24h': float(ticker['lowPrice']),
-                    'volume_24h': float(ticker['volume'])
+                    'high_24h': high_24h,
+                    'low_24h': low_24h,
+                    'volume_24h': volume_24h
                 }
+                
+                # Generate synthetic candle for indicators
+                candle = {
+                    'timestamp': datetime.now().isoformat(),
+                    'open': current_price * 0.999,
+                    'high': high_24h,
+                    'low': low_24h,
+                    'close': current_price,
+                    'volume': volume_24h
+                }
+                
+                self.candles[symbol].append(candle)
+                if len(self.candles[symbol]) > 50:
+                    self.candles[symbol].pop(0)
+                
+                self.update_indicators(symbol)
+                self.check_open_trades(symbol, candle)
+                
+                signal = self.check_signals(symbol, candle)
+                if signal:
+                    signal['timestamp'] = signal['timestamp'] if isinstance(signal['timestamp'], str) else signal['timestamp'].isoformat()
+                    self.signals.append(signal)
+                    self.open_trades[symbol] = {
+                        'entry_time': signal['timestamp'],
+                        'symbol': symbol,
+                        'action': signal['action'],
+                        'entry_price': signal['entry_price'],
+                        'stop_loss': signal['stop_loss'],
+                        'target': signal['target'],
+                        'strategy': signal['strategy'],
+                        'status': 'OPEN'
+                    }
                 
                 trading_state['indicators'][symbol] = {
                     'ema_5': round(self.ema_5.get(symbol, 0), 2),
@@ -343,15 +365,94 @@ class TradingEngine:
                     'alert_sell': self.alert_candle_sell[symbol],
                     'alert_buy': self.alert_candle_buy[symbol]
                 }
+                
+            except Exception as e:
+                print(f"CoinGecko error for {symbol}: {e}")
+
+    def fetch_binance_data(self):
+        """Fetch data from Binance API"""
+        for symbol in self.symbols:
+            klines = self.client.get_klines(
+                symbol=symbol,
+                interval='15m',
+                limit=50
+            )
+            
+            if not klines:
+                continue
+            
+            self.candles[symbol] = []
+            for kline in klines[:-1]:
+                candle = {
+                    'timestamp': datetime.fromtimestamp(kline[0] / 1000).isoformat(),
+                    'open': float(kline[1]),
+                    'high': float(kline[2]),
+                    'low': float(kline[3]),
+                    'close': float(kline[4]),
+                    'volume': float(kline[5])
+                }
+                self.candles[symbol].append(candle)
+                self.update_indicators(symbol)
+                self.check_open_trades(symbol, candle)
+                
+                signal = self.check_signals(symbol, candle)
+                if signal:
+                    signal['timestamp'] = signal['timestamp'] if isinstance(signal['timestamp'], str) else signal['timestamp'].isoformat()
+                    self.signals.append(signal)
+                    self.open_trades[symbol] = {
+                        'entry_time': signal['timestamp'],
+                        'symbol': symbol,
+                        'action': signal['action'],
+                        'entry_price': signal['entry_price'],
+                        'stop_loss': signal['stop_loss'],
+                        'target': signal['target'],
+                        'strategy': signal['strategy'],
+                        'status': 'OPEN'
+                    }
+            
+            current = klines[-1]
+            current_price = float(current[4])
+            
+            ticker = self.client.get_ticker(symbol=symbol)
+            change_24h = float(ticker['priceChangePercent'])
+            
+            trading_state['prices'][symbol] = {
+                'price': current_price,
+                'change_24h': change_24h,
+                'high_24h': float(ticker['highPrice']),
+                'low_24h': float(ticker['lowPrice']),
+                'volume_24h': float(ticker['volume'])
+            }
+            
+            trading_state['indicators'][symbol] = {
+                'ema_5': round(self.ema_5.get(symbol, 0), 2),
+                'ema_9': round(self.ema_9.get(symbol, 0), 2),
+                'ema_20': round(self.ema_20.get(symbol, 0), 2),
+                'trend': 'BULLISH' if self.ema_9.get(symbol, 0) > self.ema_20.get(symbol, 0) else 'BEARISH',
+                'alert_sell': self.alert_candle_sell[symbol],
+                'alert_buy': self.alert_candle_buy[symbol]
+            }
+
+    def fetch_and_update(self):
+        global trading_state
+        
+        try:
+            if self.use_coingecko:
+                self.fetch_coingecko_data()
+            else:
+                self.fetch_binance_data()
             
             trading_state['signals'] = self.signals[-20:]
             trading_state['open_trades'] = self.open_trades
             trading_state['completed_trades'] = self.completed_trades[-20:]
             trading_state['last_update'] = datetime.now().isoformat()
             trading_state['running'] = True
+            trading_state['data_source'] = 'CoinGecko' if self.use_coingecko else 'Binance'
             
         except Exception as e:
             print(f"Error: {e}")
+            import traceback
+            traceback.print_exc()
             trading_state['error'] = str(e)
 
 
