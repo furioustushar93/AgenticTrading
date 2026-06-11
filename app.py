@@ -646,6 +646,7 @@ HTML_TEMPLATE = '''
         }
         .status-dot.active { background: #00ff88; }
         .status-dot.inactive { background: #ff4444; }
+        .status-dot { transition: transform 0.2s ease; }
         @keyframes pulse {
             0%, 100% { opacity: 1; }
             50% { opacity: 0.5; }
@@ -679,6 +680,7 @@ HTML_TEMPLATE = '''
                 <span id="status-text">Connecting...</span>
             </div>
             <div id="last-update">Last update: --</div>
+            <div id="update-counter" style="font-size: 0.8rem; color: #00d9ff;">Updates: 0</div>
         </div>
         
         <div class="grid" id="prices-grid"></div>
@@ -729,7 +731,17 @@ HTML_TEMPLATE = '''
         
         function formatTime(isoString) {
             const date = new Date(isoString);
-            return date.toLocaleTimeString('en-US', {hour: '2-digit', minute: '2-digit'});
+            return date.toLocaleTimeString('en-IN', {hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata'});
+        }
+        
+        function timeAgo(isoString) {
+            const date = new Date(isoString);
+            const now = new Date();
+            const seconds = Math.floor((now - date) / 1000);
+            
+            if (seconds < 60) return seconds + 's ago';
+            if (seconds < 3600) return Math.floor(seconds / 60) + 'm ago';
+            return Math.floor(seconds / 3600) + 'h ago';
         }
         
         async function fetchData() {
@@ -749,7 +761,7 @@ HTML_TEMPLATE = '''
                 }
                 
                 if (data.last_update) {
-                    document.getElementById('last-update').textContent = 'Last update: ' + formatTime(data.last_update);
+                    document.getElementById('last-update').textContent = 'Last update: ' + formatTime(data.last_update) + ' (' + timeAgo(data.last_update) + ')';
                 }
                 
                 // Update prices
@@ -907,9 +919,23 @@ HTML_TEMPLATE = '''
             }
         }
         
+        // Update counter
+        let updateCount = 0;
+        
+        async function fetchAndCount() {
+            await fetchData();
+            updateCount++;
+            document.getElementById('update-counter').textContent = 'Updates: ' + updateCount;
+            
+            // Flash the status dot to show update
+            const dot = document.getElementById('status-dot');
+            dot.style.transform = 'scale(1.5)';
+            setTimeout(() => { dot.style.transform = 'scale(1)'; }, 200);
+        }
+        
         // Initial fetch and then every 5 seconds
-        fetchData();
-        setInterval(fetchData, 5000);
+        fetchAndCount();
+        setInterval(fetchAndCount, 5000);
     </script>
 </body>
 </html>
