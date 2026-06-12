@@ -23,11 +23,28 @@ import threading
 import time
 import json
 import requests
+import sys
+import os
+
+# Add strategies path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 app = Flask(__name__)
 
 # Use CoinGecko API (works globally, no restrictions)
 COINGECKO_API = "https://api.coingecko.com/api/v3"
+
+# Import Market Wizards strategies
+try:
+    from strategies.market_wizards import (
+        MarketData, SignalType,
+        SeykotaEMACrossover, TurtleBreakout, PTJDefensiveMacro,
+        RiskParameters
+    )
+    STRATEGIES_AVAILABLE = True
+except ImportError:
+    STRATEGIES_AVAILABLE = False
+    print("Market Wizards strategies not available")
 
 # Global state
 trading_state = {
@@ -85,6 +102,21 @@ class TradingEngine:
         self.completed_trades: List[dict] = []
         self.last_signal_time: Dict[str, datetime] = {}
         self.cooldown_seconds = 900
+        
+        # Market Wizards strategies
+        self.mw_strategies = []
+        if STRATEGIES_AVAILABLE:
+            self.mw_strategies = [
+                SeykotaEMACrossover(),
+                TurtleBreakout(system=1),
+                PTJDefensiveMacro(),
+            ]
+            self.risk_params = RiskParameters(
+                account_equity=100000,
+                max_risk_per_trade=0.01,
+                max_position_size=0.10
+            )
+            self.mw_history: Dict[str, List] = {s: [] for s in self.symbols}
         
     def calculate_ema(self, prices: List[float], period: int) -> float:
         if not prices:
@@ -353,6 +385,9 @@ class TradingEngine:
                 self.update_indicators(symbol)
                 self.check_open_trades(symbol, candle)
                 
+                # Run Market Wizards strategies
+                self.run_market_wizards_strategies(symbol, candle)
+                
                 signal = self.check_signals(symbol, candle)
                 if signal:
                     signal['timestamp'] = signal['timestamp'] if isinstance(signal['timestamp'], str) else signal['timestamp'].isoformat()
@@ -444,6 +479,72 @@ class TradingEngine:
                 'alert_buy': self.alert_candle_buy[symbol]
             }
 
+    def run_market_wizards_strategies(self, symbol: str, candle: dict):
+        """Run Market Wizards strategies on the data"""
+        if not STRATEGIES_AVAILABLE or not self.mw_strategies:
+            return
+        
+        # Build MarketData object
+        try:
+            md = MarketData(
+                timestamp=datetime.fromisoformat(candle['timestamp']) if isinstance(candle['timestamp'], str) else candle['timestamp'],
+                open=candle['open'],
+                high=candle['high'],
+                low=candle['low'],
+                close=candle['close'],
+                volume=candle.get('volume', 0)
+            )
+            
+            # Add to history
+            if symbol not in self.mw_history:
+                self.mw_history[symbol] = []
+            self.mw_history[symbol].append(md)
+            
+            # Keep last 250 bars
+            if len(self.mw_history[symbol]) > 250:
+                self.mw_history[symbol] = self.mw_history[symbol][-250:]
+            
+            # Need at least 200 bars for strategies
+            if len(self.mw_history[symbol]) < 200:
+                return
+            
+            # Run each strategy
+            for strategy in self.mw_strategies:
+                try:
+                    signal = strategy.generate_signal(md, self.mw_history[symbol][:-1], self.risk_params)
+                    if signal:
+                        # Add to signals
+                        sig_dict = {
+                            'timestamp': signal.timestamp.isoformat(),
+                            'symbol': symbol,
+                            'action': 'BUY' if signal.signal_type == SignalType.LONG else 'SELL',
+                            'strategy': f"MW: {signal.strategy_name}",
+                            'entry_price': signal.entry_price,
+                            'stop_loss': signal.stop_loss,
+                            'target': signal.target,
+                            'confidence': signal.confidence,
+                            'reason': signal.reason
+                        }
+                        self.signals.append(sig_dict)
+                        
+                        # Create trade
+                        trade_key = f"{symbol}_{strategy.name}"
+                        if trade_key not in self.open_trades:
+                            self.open_trades[trade_key] = {
+                                'entry_time': signal.timestamp.isoformat(),
+                                'symbol': symbol,
+                                'action': sig_dict['action'],
+                                'entry_price': signal.entry_price,
+                                'stop_loss': signal.stop_loss,
+                                'target': signal.target,
+                                'strategy': sig_dict['strategy'],
+                                'status': 'OPEN'
+                            }
+                except Exception as e:
+                    print(f"Strategy {strategy.name} error: {e}")
+        except Exception as e:
+            print(f"Market Wizards error: {e}")
+
     def fetch_and_update(self):
         global trading_state
         
@@ -459,6 +560,7 @@ class TradingEngine:
             trading_state['last_update'] = datetime.now().isoformat()
             trading_state['running'] = True
             trading_state['data_source'] = 'CoinGecko' if self.use_coingecko else 'Binance'
+            trading_state['strategies_active'] = len(self.mw_strategies) if STRATEGIES_AVAILABLE else 0
             
         except Exception as e:
             print(f"Error: {e}")
@@ -485,7 +587,7 @@ HTML_TEMPLATE = '''
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Crypto Trading Signals</title>
+    <title>Market Wizards Crypto Signals</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -674,8 +776,8 @@ HTML_TEMPLATE = '''
 <body>
     <div class="container">
         <header>
-            <h1>Crypto Trading Signals</h1>
-            <p class="subtitle">Real-time signals using 5 EMA Reversal & 9/20 EMA Crossover strategies</p>
+            <h1>Market Wizards Crypto Signals</h1>
+            <p class="subtitle">Real-time signals using Market Wizards strategies: Seykota EMA, Turtle Breakout, PTJ Defensive + Indian Traders</p>
         </header>
         
         <div class="status-bar">
